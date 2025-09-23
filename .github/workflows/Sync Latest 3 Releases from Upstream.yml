@@ -1,0 +1,58 @@
+name: Sync Latest 3 Releases from Upstream
+
+on:
+  workflow_dispatch:  # 手动触发
+  schedule:
+    - cron: '0 6 * * *'  # 每天早上 6 点自动运行（可自定义）
+
+jobs:
+  sync-latest-3:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout your repo
+        uses: actions/checkout@v3
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gh jq wget
+
+      - name: Fetch latest 3 releases from upstream
+        run: |
+          curl -s https://api.github.com/repos/synctv-org/synctv/releases | jq '.[0:3]' > releases.json
+
+      - name: Sync each release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p assets
+          RELEASE_COUNT=$(jq length releases.json)
+          echo "🔍 Found $RELEASE_COUNT releases to sync"
+
+          for i in $(seq 0 $((RELEASE_COUNT - 1))); do
+            TAG=$(jq -r ".[$i].tag_name" releases.json)
+            TITLE=$(jq -r ".[$i].name // .[$i].tag_name" releases.json)
+            NOTES=$(jq -r ".[$i].body // \"同步自 synctv-org/synctv\"" releases.json)
+
+            echo "📦 Processing release: $TAG"
+
+            # 清空旧文件
+            rm -rf assets/*
+            ASSET_URLS=$(jq -r ".[$i].assets[].browser_download_url" releases.json)
+
+            for url in $ASSET_URLS; do
+              wget -P assets "$url"
+            done
+
+            # 删除旧的同名 Release（如果存在）
+            gh release delete "$TAG" --repo ${{ github.repository }} --yes || true
+
+            # 创建新的 Release 并上传文件
+            gh release create "$TAG" assets/* \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --repo ${{ github.repository }}
+
+            echo "✅ Synced release: $TAG"
+          done
